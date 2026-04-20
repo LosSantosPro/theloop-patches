@@ -1,0 +1,55 @@
+From 4cc54f2738032a873616b7e3c738a629737a702a Mon Sep 17 00:00:00 2001
+From: Jamie Macgregor <jm4062@gmail.com>
+Date: Sat, 18 Apr 2026 23:45:05 +0100
+Subject: [PATCH 2/4] services: bound the sensorservice wait at 10s with a
+ non-blocking log
+
+SensorService.onBootPhase(PHASE_WAIT_FOR_SENSOR_SERVICE) currently
+calls ConcurrentUtils.waitForFutureNoInterrupt, which waits without
+a timeout. If the native sensorservice never completes start (vendor
+sensor HAL crash, bad HAL config, missing device nodes, etc.), the
+system_server thread blocks there indefinitely and the watchdog
+eventually fires with no diagnostic context.
+
+Wait on the future with a 10s deadline. On timeout, log a warning
+identifying the phase and measured duration, then continue the boot
+sequence. That lets the rest of system_server come up and makes the
+failure visible in logcat instead of a generic watchdog tombstone.
+
+The future is still cleared under mLock once awaited, same as the
+prior code. Any consumer that calls into SensorService before
+sensorservice actually starts already handles that gracefully (falls
+through to waitForSensorService in libsensor, which returns
+TIMED_OUT, and callers surface it as NO_ERROR == false).
+
+Change-Id: I98d208a9920dbf527643560d040dfad59708c326
+Assisted-by: Claude <noreply@anthropic.com>
+---
+ .../com/android/server/sensors/SensorService.java  | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/services/core/java/com/android/server/sensors/SensorService.java b/services/core/java/com/android/server/sensors/SensorService.java
+index 0d31b22e2020..e55533f1d691 100644
+--- a/services/core/java/com/android/server/sensors/SensorService.java
++++ b/services/core/java/com/android/server/sensors/SensorService.java
+@@ -90,8 +90,18 @@ public class SensorService extends SystemService {
+     @Override
+     public void onBootPhase(int phase) {
+         if (phase == SystemService.PHASE_WAIT_FOR_SENSOR_SERVICE) {
+-            ConcurrentUtils.waitForFutureNoInterrupt(mSensorServiceStart,
+-                    START_NATIVE_SENSOR_SERVICE);
++            long start = android.os.SystemClock.uptimeMillis();
++            try {
++                mSensorServiceStart.get(10, java.util.concurrent.TimeUnit.SECONDS);
++            } catch (java.util.concurrent.TimeoutException e) {
++                android.util.Slog.w("SensorService",
++                        "Native sensorservice not ready after "
++                                + (android.os.SystemClock.uptimeMillis() - start)
++                                + "ms; continuing without blocking main thread");
++            } catch (Exception e) {
++                android.util.Slog.w("SensorService",
++                        "Wait for native sensorservice failed: " + e);
++            }
+             synchronized (mLock) {
+                 mSensorServiceStart = null;
+             }

@@ -1,0 +1,52 @@
+From ca5dee113f477ff76e640b109f0aaa608e4920ac Mon Sep 17 00:00:00 2001
+From: Jamie Macgregor <jm4062@gmail.com>
+Date: Sat, 18 Apr 2026 23:45:05 +0100
+Subject: [PATCH 1/4] services: non-foldable DeviceStateProvider sensor
+ registration
+
+DeviceStateProviderImpl unconditionally fetches SensorManager during
+early system_server boot and registers every sensor in
+sensorsToListenTo. On a typical non-foldable device,
+sensorsToListenTo is empty - there is no hinge-angle or fold-state
+sensor - but getSystemService(SensorManager.class) still blocks in
+SensorManager.waitForSensorService until sensorservice comes up.
+
+On devices where sensorservice binds late (vendor HAL stalls, ueventd
+slow, etc.) that blocks the PhoneWindowManager thread in the
+pre-watchdog phase. If the wait exceeds the system_server watchdog
+window, the device ANRs during boot.
+
+Skip the SensorManager fetch entirely when there's nothing to
+register. This is a no-op on foldables - they have entries and still
+take the existing path. Strictly narrows the code path; behaviour is
+unchanged wherever sensorsToListenTo is non-empty.
+
+Change-Id: Ic680830327486e4e96d08fe4c51f55eb7a54a16a
+Assisted-by: Claude <noreply@anthropic.com>
+---
+ .../server/policy/DeviceStateProviderImpl.java       | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/services/core/java/com/android/server/policy/DeviceStateProviderImpl.java b/services/core/java/com/android/server/policy/DeviceStateProviderImpl.java
+index a755ee1cd0fe..b72edf9d5b35 100644
+--- a/services/core/java/com/android/server/policy/DeviceStateProviderImpl.java
++++ b/services/core/java/com/android/server/policy/DeviceStateProviderImpl.java
+@@ -508,10 +508,14 @@ public final class DeviceStateProviderImpl implements DeviceStateProvider,
+             inputManager.registerLidSwitchCallback(this);
+         }
+ 
+-        final SensorManager sensorManager = mContext.getSystemService(SensorManager.class);
+-        for (int i = 0; i < sensorsToListenTo.size(); i++) {
+-            Sensor sensor = sensorsToListenTo.valueAt(i);
+-            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST);
++        // On non-foldable devices sensorsToListenTo is empty; acquiring SensorManager
++        // blocks in waitForSensorService during system_server startup causing pre_watchdog ANR.
++        if (!sensorsToListenTo.isEmpty()) {
++            final SensorManager sensorManager = mContext.getSystemService(SensorManager.class);
++            for (int i = 0; i < sensorsToListenTo.size(); i++) {
++                Sensor sensor = sensorsToListenTo.valueAt(i);
++                sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_FASTEST);
++            }
+         }
+     }
+ 

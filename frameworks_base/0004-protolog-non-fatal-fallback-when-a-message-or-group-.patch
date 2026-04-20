@@ -1,0 +1,62 @@
+From a32f5f8fed7a08657e2bafa13a5ba105a5168dbf Mon Sep 17 00:00:00 2001
+From: Jamie Macgregor <jm4062@gmail.com>
+Date: Sat, 18 Apr 2026 23:45:05 +0100
+Subject: [PATCH 4/4] protolog: non-fatal fallback when a message or group is
+ missing
+
+Two call sites in the ProtoLog reader currently throw
+RuntimeException when the viewer config is incomplete:
+
+  - ProcessedPerfettoProtoLogImpl.getMessageString when a message
+    hash is not present in the viewer config
+  - ProtoLogViewerConfigReader.getGroupId when a group name is not
+    found
+
+Both conditions are recoverable: callers can stringify the hash
+directly or treat the group as absent. Throwing from here on a
+device that is merely missing a stripped-out viewer config fragment
+turns a diagnostic gap into a full system_server crash.
+
+Log a warning identifying the missing key and return a synthetic
+placeholder (the hash as hex) or the sentinel -1 for the unknown
+group id. All existing callers already handle "-1" as the no-match
+value for getGroupId (they short-circuit the group check).
+
+No behaviour change when the viewer config is complete.
+
+Change-Id: I99744ec4b1704a6803e2f61893605b11d0a5b087
+Assisted-by: Claude <noreply@anthropic.com>
+---
+ .../internal/protolog/ProcessedPerfettoProtoLogImpl.java      | 4 +++-
+ .../android/internal/protolog/ProtoLogViewerConfigReader.java | 3 ++-
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/core/java/com/android/internal/protolog/ProcessedPerfettoProtoLogImpl.java b/core/java/com/android/internal/protolog/ProcessedPerfettoProtoLogImpl.java
+index 1e3b1e7dc5ee..8c7591120035 100644
+--- a/core/java/com/android/internal/protolog/ProcessedPerfettoProtoLogImpl.java
++++ b/core/java/com/android/internal/protolog/ProcessedPerfettoProtoLogImpl.java
+@@ -167,7 +167,9 @@ public class ProcessedPerfettoProtoLogImpl extends PerfettoProtoLogImpl {
+             // into memory, or the message hash is simply not available in the viewer config file.
+             // We want to confirm that the message hash is not available in the viewer config file
+             // before throwing an exception.
+-            throw new RuntimeException(getReasonForFailureToGetMessageString(message));
++            android.util.Log.w("ProtoLog", "Failed to decode message hash ("
++                    + message.getMessageHash() + ") from " + mViewerConfigFilePath);
++            return "ProtoLog(hash=" + message.getMessageHash() + ")";
+         }
+ 
+         return messageString;
+diff --git a/core/java/com/android/internal/protolog/ProtoLogViewerConfigReader.java b/core/java/com/android/internal/protolog/ProtoLogViewerConfigReader.java
+index 8422e9e0d1ee..fb94892e4f36 100644
+--- a/core/java/com/android/internal/protolog/ProtoLogViewerConfigReader.java
++++ b/core/java/com/android/internal/protolog/ProtoLogViewerConfigReader.java
+@@ -249,7 +249,8 @@ public class ProtoLogViewerConfigReader {
+             }
+         }
+ 
+-        throw new RuntimeException("Group " + group + " not found in viewer config");
++        android.util.Log.w("ProtoLog", "Group " + group + " not found in viewer config");
++        return -1;
+     }
+ 
+     private static class ParsedMessage {

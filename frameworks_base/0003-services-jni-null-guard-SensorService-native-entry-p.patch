@@ -1,0 +1,67 @@
+From d1ce59d1fc2880d22e66426e4d7daf7153f06701 Mon Sep 17 00:00:00 2001
+From: Jamie Macgregor <jm4062@gmail.com>
+Date: Sat, 18 Apr 2026 23:45:05 +0100
+Subject: [PATCH 3/4] services/jni: null-guard SensorService native entry
+ points
+
+startSensorServiceNative can return 0 when the native
+NativeSensorService constructor fails (out of memory, HAL refuses
+to register, etc.). The Java SensorService currently carries that
+zero through mPtr and passes it to registerProximityActiveListener /
+registerRuntimeSensor / unregisterRuntimeSensor /
+sendRuntimeSensorEvent, each of which reinterpret_cast<...>(0) and
+calls a member. That dereferences null, tombstoning system_server.
+
+Check ptr at entry in each of the five native bridge functions. On
+null, log a warning and return the neutral value (void, -1, or
+JNI_FALSE depending on signature). Upstream callers already handle
+the -1 from registerRuntimeSensor as failure.
+
+No allocation, no behaviour change when ptr is live.
+
+Change-Id: I3ec0529f2f492376300c11d24c1f7d5de1600fd0
+Assisted-by: Claude <noreply@anthropic.com>
+---
+ .../core/jni/com_android_server_sensor_SensorService.cpp     | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/services/core/jni/com_android_server_sensor_SensorService.cpp b/services/core/jni/com_android_server_sensor_SensorService.cpp
+index 0bee7181c2d5..b42ca9e63fbd 100644
+--- a/services/core/jni/com_android_server_sensor_SensorService.cpp
++++ b/services/core/jni/com_android_server_sensor_SensorService.cpp
+@@ -335,11 +335,13 @@ static jlong startSensorServiceNative(JNIEnv* env, jclass, jobject listener) {
+ }
+ 
+ static void registerProximityActiveListenerNative(JNIEnv* env, jclass, jlong ptr) {
++    if (ptr == 0) { ALOGW("registerProximityActiveListenerNative called with null ptr; dropping"); return; }
+     auto* service = reinterpret_cast<NativeSensorService*>(ptr);
+     service->registerProximityActiveListener();
+ }
+ 
+ static void unregisterProximityActiveListenerNative(JNIEnv* env, jclass, jlong ptr) {
++    if (ptr == 0) { ALOGW("unregisterProximityActiveListenerNative called with null ptr; dropping"); return; }
+     auto* service = reinterpret_cast<NativeSensorService*>(ptr);
+     service->unregisterProximityActiveListener();
+ }
+@@ -348,18 +350,21 @@ static jint registerRuntimeSensorNative(JNIEnv* env, jclass, jlong ptr, jint dev
+                                         jstring name, jstring vendor, jfloat maximumRange,
+                                         jfloat resolution, jfloat power, jint minDelay,
+                                         jint maxDelay, jint flags, jobject callback) {
++    if (ptr == 0) { ALOGW("registerRuntimeSensorNative called with null ptr; dropping"); return -1; }
+     auto* service = reinterpret_cast<NativeSensorService*>(ptr);
+     return service->registerRuntimeSensor(env, deviceId, type, name, vendor, maximumRange,
+                                           resolution, power, minDelay, maxDelay, flags, callback);
+ }
+ 
+ static void unregisterRuntimeSensorNative(JNIEnv* env, jclass, jlong ptr, jint handle) {
++    if (ptr == 0) { ALOGW("unregisterRuntimeSensorNative called with null ptr; dropping"); return; }
+     auto* service = reinterpret_cast<NativeSensorService*>(ptr);
+     service->unregisterRuntimeSensor(handle);
+ }
+ 
+ static jboolean sendRuntimeSensorEventNative(JNIEnv* env, jclass, jlong ptr, jint handle, jint type,
+                                              jlong timestamp, jfloatArray values) {
++    if (ptr == 0) { ALOGW("sendRuntimeSensorEventNative called with null ptr; dropping"); return JNI_FALSE; }
+     auto* service = reinterpret_cast<NativeSensorService*>(ptr);
+     return service->sendRuntimeSensorEvent(env, handle, type, timestamp, values);
+ }
